@@ -1,1 +1,52 @@
+name: Build NOVA APK
 
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract NOVA project
+        run: |
+          unzip -q nova-android-superapp-v1.0.0.zip -d nova_src
+          find nova_src -maxdepth 4 -not -path '*/.*'
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build APK
+        run: |
+          APP_DIR=$(find nova_src -maxdepth 4 -name "settings.gradle*" -exec dirname {} \; | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            echo "ERROR: Could not find settings.gradle or settings.gradle.kts inside nova_src"
+            exit 1
+          fi
+          echo "Using project directory: $APP_DIR"
+          cd "$APP_DIR"
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 8.7 --distribution-type bin
+          fi
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-APK
+          path: nova_src/**/*.apk
+          
