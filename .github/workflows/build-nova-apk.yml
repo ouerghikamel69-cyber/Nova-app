@@ -15,6 +15,8 @@ jobs:
 
       - name: Extract NOVA project
         run: |
+          rm -rf nova_src
+          mkdir -p nova_src
           unzip -q nova-android-superapp-v1.0.0.zip -d nova_src
 
       - name: Set up Java
@@ -28,22 +30,50 @@ jobs:
         with:
           gradle-version: 8.9
 
-      - name: Build APK
+      - name: Configure Android SDK and Build APK
         run: |
+          set -e
           APP_DIR=$(find nova_src -maxdepth 4 -name "settings.gradle*" -exec dirname {} \; | head -n 1)
           if [ -z "$APP_DIR" ]; then
             echo "ERROR: Could not find settings.gradle or settings.gradle.kts inside nova_src"
             exit 1
           fi
+
           echo "Using project directory: $APP_DIR"
           cd "$APP_DIR"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "sdk.dir=$SDK_ROOT" > local.properties
+          fi
+
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            COMPILE_SDK=$(grep -oE 'compileSdk\s*=?\s*[0-9]+' app/build.gradle* 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true)
+            if [ -n "$COMPILE_SDK" ]; then
+              "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$COMPILE_SDK" >/dev/null 2>&1 || true
+            fi
+          fi
+
           gradle wrapper --gradle-version 8.9 --distribution-type all
           sed -i 's|gradle-[0-9.]*-\(bin\|all\)\.zip|gradle-8.9-all.zip|g' gradle/wrapper/gradle-wrapper.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+
+          set +e
+          ./gradlew assembleDebug --no-daemon --warning-mode=none | tee build_output.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo "=== Key Failure Lines ==="
+            grep -E "FAILURE:|Caused by:|Execution failed for task|e: |Could not |SDK location not found|Failed to find target" -A 3 build_output.log | tail -n 60 || tail -n 50 build_output.log
+            exit "$EXIT_CODE"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-APK
           path: nova_src/**/*.apk
+          if-no-files-found: error
+          
