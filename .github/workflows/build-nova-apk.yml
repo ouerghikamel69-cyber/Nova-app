@@ -1,79 +1,52 @@
-name: Build NOVA APK
-
-on:
-  push:
-    branches: [ "main" ]
-  workflow_dispatch:
+name: build-nova-apk
+on: [workflow_dispatch, push]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Extract NOVA project
-        run: |
-          rm -rf nova_src
-          mkdir -p nova_src
-          unzip -q nova-android-superapp-v1.0.0.zip -d nova_src
+      - name: Unzip
+        run: unzip -q nova-android-superapp-v1.0.0.zip -d nova_src
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
-      - name: Configure Android SDK and Build APK
+      - name: Generate wrapper
+        working-directory: nova_src/nova-android
         run: |
-          set -e
-          APP_DIR=$(find nova_src -maxdepth 4 -name "settings.gradle*" -exec dirname {} \; | head -n 1)
-          if [ -z "$APP_DIR" ]; then
-            echo "ERROR: Could not find settings.gradle or settings.gradle.kts inside nova_src"
-            exit 1
-          fi
-
-          echo "Using project directory: $APP_DIR"
-          cd "$APP_DIR"
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-          if [ -d "$SDK_ROOT" ]; then
-            echo "sdk.dir=$SDK_ROOT" > local.properties
-          fi
-
-          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-            COMPILE_SDK=$(grep -oE 'compileSdk\s*=?\s*[0-9]+' app/build.gradle* 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true)
-            if [ -n "$COMPILE_SDK" ]; then
-              "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$COMPILE_SDK" >/dev/null 2>&1 || true
-            fi
-          fi
-
-          gradle wrapper --gradle-version 8.9 --distribution-type all
-          sed -i 's|gradle-[0-9.]*-\(bin\|all\)\.zip|gradle-8.9-all.zip|g' gradle/wrapper/gradle-wrapper.properties
+          gradle wrapper --gradle-version 8.9
           chmod +x gradlew
 
-          set +e
-          ./gradlew assembleDebug --no-daemon --warning-mode=none | tee build_output.log
-          EXIT_CODE=${PIPESTATUS[0]}
-          set -e
+      - name: Memory settings
+        working-directory: nova_src/nova-android
+        run: |
+          echo "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8" >> gradle.properties
+          echo "android.useAndroidX=true" >> gradle.properties
 
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "=== Key Failure Lines ==="
-            grep -E "FAILURE:|Caused by:|Execution failed for task|e: |Could not |SDK location not found|Failed to find target" -A 3 build_output.log | tail -n 60 || tail -n 50 build_output.log
-            exit "$EXIT_CODE"
-          fi
+      - name: Build
+        working-directory: nova_src/nova-android
+        run: ./gradlew assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Show errors
+        if: failure()
+        working-directory: nova_src/nova-android
+        run: grep -nE "What went wrong|FAILURE|error:|^e: |Caused by" -A4 build.log | head -80
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: NOVA-APK
-          path: nova_src/**/*.apk
-          if-no-files-found: error
+          name: nova-debug-apk
+          path: |
+            nova_src/nova-android/app/build/outputs/apk/debug/*.apk
+            nova_src/nova-android/build.log
           
